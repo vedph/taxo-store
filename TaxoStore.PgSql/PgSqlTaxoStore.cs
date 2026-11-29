@@ -7,7 +7,9 @@ using NpgsqlTypes;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -70,7 +72,10 @@ public sealed class PgSqlTaxoStore : ITaxoStore, IDisposable
         "ON node_feature(name, value_ix) INCLUDE (node_id); " +
         "CREATE INDEX IF NOT EXISTS idx_node_feature_value_ix_trgm " +
         "ON node_feature USING gin(value_ix gin_trgm_ops); " +
-        "ALTER TABLE node DROP COLUMN IF EXISTS flags;";
+        "ALTER TABLE node DROP COLUMN IF EXISTS flags; " +
+        "CREATE TABLE IF NOT EXISTS meta (" +
+        "name VARCHAR(100) PRIMARY KEY, " +
+        "value VARCHAR(1000) NOT NULL);";
 
     private readonly TaxoStoreOptions _options;
     private readonly ILogger _logger;
@@ -173,6 +178,342 @@ public sealed class PgSqlTaxoStore : ITaxoStore, IDisposable
         return reader.ReadToEnd();
     }
 
+    #region Initialization and Seeding
+    private string DatabaseName => ExtractDbName(_connectionString) ??
+        throw new InvalidOperationException(
+            "Database name missing from connection string");
+
+    private bool HasSeedSources =>
+        !string.IsNullOrEmpty(_options.SeedTreeSource) &&
+        !string.IsNullOrEmpty(_options.SeedNodeSource);
+
+    /// <summary>
+    /// Describes the seed sources configured in the specified options.
+    /// </summary>
+    /// <param name="options">The options.</param>
+    /// <returns>Description, or <c>none</c>.</returns>
+    public static string DescribeSeedSources(TaxoStoreOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        if (string.IsNullOrEmpty(options.SeedTreeSource) &&
+            string.IsNullOrEmpty(options.SeedNodeSource))
+        {
+            return "none";
+        }
+        if (options.SeedSourceAsText) return "CSV text";
+
+        List<string> parts =
+        [
+            $"trees={options.SeedTreeSource}",
+            $"nodes={options.SeedNodeSource}"
+        ];
+        if (!string.IsNullOrEmpty(options.SeedMappingSource))
+            parts.Add($"mappings={options.SeedMappingSource}");
+        if (!string.IsNullOrEmpty(options.SeedFeatureSource))
+            parts.Add($"features={options.SeedFeatureSource}");
+        return string.Join(", ", parts);
+    }
+
+    private static string GetSoftwareVersion() =>
+        typeof(PgSqlTaxoStore).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion.Split('+')[0]
+        ?? typeof(PgSqlTaxoStore).Assembly.GetName().Version?.ToString()
+        ?? "";
+
+    private static string GetTimestamp() =>
+        DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+    private async Task<object?> ExecuteScalarAsync(string sql,
+        CancellationToken cancel)
+    {
+        await using NpgsqlConnection connection = await _dataSource
+            .OpenConnectionAsync(cancel).ConfigureAwait(false);
+        await using NpgsqlCommand command = new(sql, connection);
+        return await command.ExecuteScalarAsync(cancel).ConfigureAwait(false);
+    }
+
+    private async Task ExecuteNonQueryAsync(string sql,
+        CancellationToken cancel)
+    {
+        await using NpgsqlConnection connection = await _dataSource
+            .OpenConnectionAsync(cancel).ConfigureAwait(false);
+        await using NpgsqlCommand command = new(sql, connection);
+        command.CommandTimeout = 0;
+        await command.ExecuteNonQueryAsync(cancel).ConfigureAwait(false);
+    }
+
+    private async Task<bool> TableExistsAsync(string table,
+        CancellationToken cancel) =>
+        await ExecuteScalarAsync(
+            $"SELECT to_regclass('public.{table}') IS NOT NULL", cancel)
+            .ConfigureAwait(false) is true;
+
+    private async Task<long> CountPublicTablesAsync(CancellationToken cancel) =>
+        Convert.ToInt64(await ExecuteScalarAsync(
+            "SELECT COUNT(*) FROM pg_tables WHERE schemaname='public'",
+            cancel).ConfigureAwait(false), CultureInfo.InvariantCulture);
+
+    private async Task<TaxoStoreDatabaseInfo> GetInfoCoreAsync(
+        CancellationToken cancel)
+    {
+        string dbName = DatabaseName;
+        if (!_dbManager.Exists(dbName))
+        {
+            return new TaxoStoreDatabaseInfo
+            {
+                State = TaxoStoreDatabaseState.Missing,
+                Message = $"database {dbName} not found"
+            };
+        }
+
+        if (!await TableExistsAsync("tree", cancel).ConfigureAwait(false))
+        {
+            long tables = await CountPublicTablesAsync(cancel)
+                .ConfigureAwait(false);
+            return new TaxoStoreDatabaseInfo
+            {
+                State = TaxoStoreDatabaseState.Incomplete,
+                Message = tables == 0
+                    ? $"database {dbName} has no tables (failed creation?)"
+                    : $"database {dbName} has {tables} table(s), but no " +
+                      "TaxoStore tables: it is not a TaxoStore database"
+            };
+        }
+
+        Dictionary<string, string>? metadata = null;
+        if (await TableExistsAsync("meta", cancel).ConfigureAwait(false))
+        {
+            metadata = [];
+            await using NpgsqlConnection connection = await _dataSource
+                .OpenConnectionAsync(cancel).ConfigureAwait(false);
+            await using NpgsqlCommand command = new(
+                "SELECT name, value FROM meta", connection);
+            await using NpgsqlDataReader reader = await command
+                .ExecuteReaderAsync(cancel).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancel).ConfigureAwait(false))
+                metadata[reader.GetString(0)] = reader.GetString(1);
+        }
+
+        int trees = Convert.ToInt32(await ExecuteScalarAsync(
+            "SELECT COUNT(*) FROM tree", cancel).ConfigureAwait(false),
+            CultureInfo.InvariantCulture);
+        int nodes = Convert.ToInt32(await ExecuteScalarAsync(
+            "SELECT COUNT(*) FROM node", cancel).ConfigureAwait(false),
+            CultureInfo.InvariantCulture);
+
+        Dictionary<string, string> meta = metadata != null ? new(metadata) : [];
+        meta[TaxoStoreDatabaseInfo.META_TREES] =
+            trees.ToString(CultureInfo.InvariantCulture);
+        meta[TaxoStoreDatabaseInfo.META_NODES] =
+            nodes.ToString(CultureInfo.InvariantCulture);
+
+        if (metadata?.TryGetValue(TaxoStoreDatabaseInfo.META_SEED_COMPLETED,
+            out string? completed) == true)
+        {
+            return new TaxoStoreDatabaseInfo
+            {
+                State = TaxoStoreDatabaseState.Ready,
+                Message = $"Database created at {completed}",
+                TreeCount = trees,
+                NodeCount = nodes,
+                Metadata = meta
+            };
+        }
+
+        if (metadata?.TryGetValue(TaxoStoreDatabaseInfo.META_SEED_STARTED,
+            out string? started) == true)
+        {
+            return new TaxoStoreDatabaseInfo
+            {
+                State = TaxoStoreDatabaseState.Incomplete,
+                Message = $"seeding started at {started} did not complete " +
+                    "(interrupted?)",
+                IsSeedingInterrupted = true,
+                TreeCount = trees,
+                NodeCount = nodes,
+                Metadata = meta
+            };
+        }
+
+        // created by a version before 3.1.0 (no metadata, or an empty
+        // metadata table added by the schema upgrade): data may have been
+        // edited, so the database is always used as it is
+        return new TaxoStoreDatabaseInfo
+        {
+            State = TaxoStoreDatabaseState.Legacy,
+            Message = "database created by a previous version " +
+                "(no seed metadata)",
+            TreeCount = trees,
+            NodeCount = nodes,
+            Metadata = meta
+        };
+    }
+
+    private async Task WriteMetadataAsync(IDictionary<string, string> metadata,
+        bool clear, CancellationToken cancel)
+    {
+        await using NpgsqlConnection connection = await _dataSource
+            .OpenConnectionAsync(cancel).ConfigureAwait(false);
+        if (clear)
+        {
+            await using NpgsqlCommand delete = new("DELETE FROM meta",
+                connection);
+            await delete.ExecuteNonQueryAsync(cancel).ConfigureAwait(false);
+        }
+        await using NpgsqlCommand command = new(
+            "INSERT INTO meta (name, value) VALUES (@name, @value) " +
+            "ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value",
+            connection);
+        NpgsqlParameter name = command.Parameters.Add("@name",
+            NpgsqlDbType.Varchar);
+        NpgsqlParameter value = command.Parameters.Add("@value",
+            NpgsqlDbType.Varchar);
+        foreach (KeyValuePair<string, string> p in metadata)
+        {
+            name.Value = p.Key;
+            value.Value = p.Value;
+            await command.ExecuteNonQueryAsync(cancel).ConfigureAwait(false);
+        }
+    }
+
+    private void CreateDatabase(string dbName)
+    {
+        _logger.LogInformation(
+            "Creating TaxoStore database {Database} ({ConnectionInfo})",
+            dbName, GetSafeConnectionDescription());
+        _dbManager.CreateDatabase(dbName,
+            LoadResourceText("TaxoStore.PgSql.Assets.Schema.pgsql"), null);
+        _dataSource.Clear();
+        _logger.LogInformation("TaxoStore database {Database} created", dbName);
+    }
+
+    /// <summary>
+    /// Prepares an existing database without the TaxoStore tables: when it
+    /// has no tables at all (e.g. a failed creation), the schema is created
+    /// in it; otherwise, it is not a TaxoStore database, and it is never
+    /// changed.
+    /// </summary>
+    private async Task CreateSchemaInEmptyDatabaseAsync(string dbName,
+        CancellationToken cancel)
+    {
+        long tables = await CountPublicTablesAsync(cancel).ConfigureAwait(false);
+        if (tables > 0)
+        {
+            throw new InvalidOperationException(
+                $"Database {dbName} exists with {tables} table(s), but it " +
+                "has no TaxoStore tables: it is not a TaxoStore database, " +
+                "and it was not changed. Use another database name.");
+        }
+        _logger.LogWarning("TaxoStore database {Database} exists without " +
+            "tables (failed creation?): creating its schema", dbName);
+        await ExecuteNonQueryAsync(
+            LoadResourceText("TaxoStore.PgSql.Assets.Schema.pgsql"), cancel)
+            .ConfigureAwait(false);
+    }
+
+    private async Task UpgradeSchemaAsync(CancellationToken cancel)
+    {
+        // the database might have been created by a previous version:
+        // ensure that its schema is up to date (idempotent)
+        await ExecuteNonQueryAsync(UPGRADE_SQL, cancel).ConfigureAwait(false);
+    }
+
+    private async Task ClearDataAsync(CancellationToken cancel)
+    {
+        await ExecuteNonQueryAsync(
+            "TRUNCATE TABLE node_feature, node_mapping, node, tree " +
+            "RESTART IDENTITY; DELETE FROM meta;", cancel).ConfigureAwait(false);
+    }
+
+    private async Task<int> ImportSeedSourcesAsync()
+    {
+        TaxoTreeImporter importer = new(this, _logger);
+
+        // mappings and features are optional
+        bool hasMappingSource =
+            !string.IsNullOrEmpty(_options.SeedMappingSource);
+        bool hasFeatureSource =
+            !string.IsNullOrEmpty(_options.SeedFeatureSource);
+
+        if (_options.SeedSourceAsText)
+        {
+            // create readers from direct CSV text
+            using StringReader treeReader = new(_options.SeedTreeSource!);
+            using StringReader nodeReader = new(_options.SeedNodeSource!);
+            using StringReader? mappingReader = hasMappingSource
+                ? new(_options.SeedMappingSource!) : null;
+            using StringReader? featureReader = hasFeatureSource
+                ? new(_options.SeedFeatureSource!) : null;
+            return await importer.ImportAsync(treeReader, nodeReader,
+                mappingReader, featureReader).ConfigureAwait(false);
+        }
+
+        // create readers from file paths
+        using StreamReader fileTreeReader =
+            new(_options.SeedTreeSource!, Encoding.UTF8);
+        using StreamReader fileNodeReader =
+            new(_options.SeedNodeSource!, Encoding.UTF8);
+        using StreamReader? fileMappingReader = hasMappingSource
+            ? new(_options.SeedMappingSource!, Encoding.UTF8) : null;
+        using StreamReader? fileFeatureReader = hasFeatureSource
+            ? new(_options.SeedFeatureSource!, Encoding.UTF8) : null;
+        return await importer.ImportAsync(fileTreeReader, fileNodeReader,
+            fileMappingReader, fileFeatureReader).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Seeds the (empty) database from the seed sources, when configured,
+    /// writing the seed start and completion markers. The caller must hold
+    /// the initialization lock and flag the current flow as initializing.
+    /// </summary>
+    private async Task<int> SeedCoreAsync(string dbName,
+        CancellationToken cancel)
+    {
+        string source = DescribeSeedSources(_options);
+        await WriteMetadataAsync(new Dictionary<string, string>
+        {
+            [TaxoStoreDatabaseInfo.META_SEED_STARTED] = GetTimestamp(),
+            [TaxoStoreDatabaseInfo.META_SOURCE] = source,
+            [TaxoStoreDatabaseInfo.META_VERSION] = GetSoftwareVersion()
+        }, true, cancel).ConfigureAwait(false);
+
+        int count = 0;
+        if (HasSeedSources)
+        {
+            cancel.ThrowIfCancellationRequested();
+            _logger.LogInformation(
+                "Seeding TaxoStore database {Database} from {Source}",
+                dbName, source);
+            count = await ImportSeedSourcesAsync().ConfigureAwait(false);
+            _logger.LogInformation(
+                "TaxoStore database {Database} seeded with {Count} nodes",
+                dbName, count);
+        }
+        else
+        {
+            bool hasTreeSource = !string.IsNullOrEmpty(_options.SeedTreeSource);
+            bool hasNodeSource = !string.IsNullOrEmpty(_options.SeedNodeSource);
+            _logger.LogWarning(
+                "TaxoStore database {Database} was created but not " +
+                "seeded: {Reason}", dbName,
+                hasTreeSource || hasNodeSource
+                    ? "only one of SeedTreeSource/SeedNodeSource " +
+                      "was provided; both are required"
+                    : "no SeedTreeSource/SeedNodeSource was " +
+                      "configured, and no default CSV files were " +
+                      "found");
+        }
+
+        // completion marker: the last step
+        await WriteMetadataAsync(new Dictionary<string, string>
+        {
+            [TaxoStoreDatabaseInfo.META_SEED_COMPLETED] = GetTimestamp()
+        }, false, cancel).ConfigureAwait(false);
+        return count;
+    }
+
     private async Task EnsureDatabaseReady()
     {
         // fast path: already initialized, or this call is part of the same
@@ -198,110 +539,63 @@ public sealed class PgSqlTaxoStore : ITaxoStore, IDisposable
             // instead of deadlocking on it
             _initializing.Value = true;
 
-            string connectionInfo = GetSafeConnectionDescription();
-
-            // check if database exists
-            string dbName = ExtractDbName(_connectionString) ??
-                throw new InvalidOperationException(
-                    "Database name missing from connection string");
-
+            string dbName = DatabaseName;
             _logger.LogInformation(
                 "Checking TaxoStore database existence ({ConnectionInfo})",
-                connectionInfo);
+                GetSafeConnectionDescription());
 
-            bool existing = _dbManager.Exists(dbName);
+            TaxoStoreDatabaseInfo info = await GetInfoCoreAsync(
+                CancellationToken.None).ConfigureAwait(false);
 
-            if (existing)
+            switch (info.State)
             {
-                _logger.LogInformation(
-                    "TaxoStore database {Database} already exists; " +
-                    "skipping creation and seeding", dbName);
-
-                // the database might have been created by a previous
-                // version: ensure that its schema is up to date
-                await using NpgsqlConnection connection = await _dataSource
-                    .OpenConnectionAsync().ConfigureAwait(false);
-                await using NpgsqlCommand command =
-                    new(UPGRADE_SQL, connection);
-                await command.ExecuteNonQueryAsync().ConfigureAwait(false);
-            }
-            else
-            {
-                _logger.LogInformation(
-                    "TaxoStore database {Database} not found; creating it " +
-                    "({ConnectionInfo})", dbName, connectionInfo);
-
-                // create database and seed its schema from DDL SQL in assets
-                string sql =
-                    LoadResourceText("TaxoStore.PgSql.Assets.Schema.pgsql");
-                _dbManager.CreateDatabase(dbName, sql, null);
-
-                _logger.LogInformation(
-                    "TaxoStore database {Database} created", dbName);
-
-                // seed if seed sources were provided
-                bool hasTreeSource =
-                    !string.IsNullOrEmpty(_options.SeedTreeSource);
-                bool hasNodeSource =
-                    !string.IsNullOrEmpty(_options.SeedNodeSource);
-
-                if (hasTreeSource && hasNodeSource)
-                {
+                case TaxoStoreDatabaseState.Missing:
                     _logger.LogInformation(
-                        "Seeding TaxoStore database {Database} from " +
-                        "configured sources", dbName);
+                        "TaxoStore database {Database} not found; creating it",
+                        dbName);
+                    CreateDatabase(dbName);
+                    await SeedCoreAsync(dbName, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    break;
 
-                    TaxoTreeImporter importer = new(this, _logger);
+                case TaxoStoreDatabaseState.Incomplete
+                    when !info.IsSeedingInterrupted:
+                    await CreateSchemaInEmptyDatabaseAsync(dbName,
+                        CancellationToken.None).ConfigureAwait(false);
+                    await SeedCoreAsync(dbName, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    break;
 
-                    // mappings and features are optional
-                    bool hasMappingSource =
-                        !string.IsNullOrEmpty(_options.SeedMappingSource);
-                    bool hasFeatureSource =
-                        !string.IsNullOrEmpty(_options.SeedFeatureSource);
+                default:
+                    _logger.LogInformation(
+                        "TaxoStore database {Database} already exists " +
+                        "({State}); skipping creation", dbName, info.State);
+                    await UpgradeSchemaAsync(CancellationToken.None)
+                        .ConfigureAwait(false);
 
-                    if (_options.SeedSourceAsText)
+                    if (info.State == TaxoStoreDatabaseState.Incomplete)
                     {
-                        // create readers from direct CSV text
-                        using StringReader treeReader =
-                            new(_options.SeedTreeSource!);
-                        using StringReader nodeReader =
-                            new(_options.SeedNodeSource!);
-                        using StringReader? mappingReader = hasMappingSource
-                            ? new(_options.SeedMappingSource!) : null;
-                        using StringReader? featureReader = hasFeatureSource
-                            ? new(_options.SeedFeatureSource!) : null;
-                        await importer.ImportAsync(treeReader, nodeReader,
-                            mappingReader, featureReader).ConfigureAwait(false);
+                        if (HasSeedSources)
+                        {
+                            // its data come only from the failed seeding
+                            _logger.LogWarning(
+                                "TaxoStore database {Database}: {Message}: " +
+                                "clearing and reseeding it", dbName,
+                                info.Message);
+                            await ClearDataAsync(CancellationToken.None)
+                                .ConfigureAwait(false);
+                            await SeedCoreAsync(dbName, CancellationToken.None)
+                                .ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            _logger.LogWarning(
+                                "TaxoStore database {Database}: {Message}, " +
+                                "and no seed sources are configured: it is " +
+                                "left as it is", dbName, info.Message);
+                        }
                     }
-                    else
-                    {
-                        // create readers from file paths
-                        using StreamReader treeReader =
-                            new(_options.SeedTreeSource!, Encoding.UTF8);
-                        using StreamReader nodeReader =
-                            new(_options.SeedNodeSource!, Encoding.UTF8);
-                        using StreamReader? mappingReader = hasMappingSource
-                            ? new(_options.SeedMappingSource!, Encoding.UTF8)
-                            : null;
-                        using StreamReader? featureReader = hasFeatureSource
-                            ? new(_options.SeedFeatureSource!, Encoding.UTF8)
-                            : null;
-                        await importer.ImportAsync(treeReader, nodeReader,
-                            mappingReader, featureReader).ConfigureAwait(false);
-                    }
-                }
-                else
-                {
-                    _logger.LogWarning(
-                        "TaxoStore database {Database} was created but not " +
-                        "seeded: {Reason}", dbName,
-                        hasTreeSource || hasNodeSource
-                            ? "only one of SeedTreeSource/SeedNodeSource " +
-                              "was provided; both are required"
-                            : "no SeedTreeSource/SeedNodeSource was " +
-                              "configured, and no default CSV files were " +
-                              "found");
-                }
+                    break;
             }
 
             _databaseReady = true;
@@ -331,12 +625,94 @@ public sealed class PgSqlTaxoStore : ITaxoStore, IDisposable
     }
 
     /// <summary>
-    /// Ensure that the database is initialized.
+    /// Ensure that the database is initialized: a missing database is
+    /// created (and seeded, when seed sources are configured); an existing
+    /// database is upgraded to the current schema; a database whose
+    /// seeding did not complete is cleared and reseeded, when seed sources
+    /// are configured. An existing database with data is never removed nor
+    /// reseeded.
     /// </summary>
     public async Task InitializeAsync()
     {
         await EnsureDatabaseReady();
     }
+
+    /// <summary>
+    /// Gets information about the database, without changing it.
+    /// </summary>
+    /// <param name="cancel">The cancellation token.</param>
+    /// <returns>Information.</returns>
+    public Task<TaxoStoreDatabaseInfo> GetInfoAsync(
+        CancellationToken cancel = default) => GetInfoCoreAsync(cancel);
+
+    /// <summary>
+    /// Seeds the database from the configured seed sources, creating it when
+    /// missing. A database whose seeding did not complete is cleared and
+    /// reseeded. A ready database (including one created by a previous
+    /// version) is cleared and reseeded only when <paramref name="replace"/>
+    /// is true: this removes all its data, including any edits.
+    /// </summary>
+    /// <param name="replace">True to replace the data of a ready database.
+    /// </param>
+    /// <param name="cancel">The cancellation token.</param>
+    /// <returns>The count of nodes seeded.</returns>
+    /// <exception cref="InvalidOperationException">ready database and not
+    /// replacing, or no seed sources for an existing database.</exception>
+    public async Task<int> SeedAsync(bool replace = false,
+        CancellationToken cancel = default)
+    {
+        await _initLock.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            _initializing.Value = true;
+            string dbName = DatabaseName;
+            TaxoStoreDatabaseInfo info = await GetInfoCoreAsync(cancel)
+                .ConfigureAwait(false);
+
+            if (info.IsReady && !replace)
+            {
+                throw new InvalidOperationException(
+                    $"TaxoStore database {dbName} is ready ({info}): its " +
+                    "data are replaced only when explicitly requested");
+            }
+            if (!HasSeedSources && info.State != TaxoStoreDatabaseState.Missing)
+            {
+                throw new InvalidOperationException(
+                    $"TaxoStore database {dbName} cannot be reseeded: no " +
+                    "seed sources (trees and nodes) are configured");
+            }
+
+            _databaseReady = false;
+            switch (info.State)
+            {
+                case TaxoStoreDatabaseState.Missing:
+                    CreateDatabase(dbName);
+                    break;
+                case TaxoStoreDatabaseState.Incomplete
+                    when !info.IsSeedingInterrupted:
+                    await CreateSchemaInEmptyDatabaseAsync(dbName, cancel)
+                        .ConfigureAwait(false);
+                    break;
+                default:
+                    await UpgradeSchemaAsync(cancel).ConfigureAwait(false);
+                    _logger.LogWarning("Clearing TaxoStore database " +
+                        "{Database} ({Info}) before seeding", dbName, info);
+                    await ClearDataAsync(cancel).ConfigureAwait(false);
+                    break;
+            }
+
+            int count = await SeedCoreAsync(dbName, cancel)
+                .ConfigureAwait(false);
+            _databaseReady = true;
+            return count;
+        }
+        finally
+        {
+            _initializing.Value = false;
+            _initLock.Release();
+        }
+    }
+    #endregion
 
     #region Helpers
     /// <summary>

@@ -1,5 +1,6 @@
 ﻿using Fusi.Tools.Data;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace TaxoStore.Core;
@@ -10,11 +11,40 @@ namespace TaxoStore.Core;
 public interface ITaxoStore
 {
     /// <summary>
-    /// Asynchronously performs any necessary initialization for the component.
+    /// Asynchronously performs any necessary initialization for the component:
+    /// a missing database is created (and seeded, when seed sources are
+    /// configured); an existing database is upgraded to the current schema;
+    /// a database whose seeding did not complete is reseeded, when seed
+    /// sources are configured. An existing database with data is never
+    /// removed nor reseeded.
     /// </summary>
     /// <returns>A task that represents the asynchronous initialization operation.
     /// </returns>
     public Task InitializeAsync();
+
+    /// <summary>
+    /// Gets information about the database, without changing it.
+    /// </summary>
+    /// <param name="cancel">The cancellation token.</param>
+    /// <returns>Information.</returns>
+    public Task<TaxoStoreDatabaseInfo> GetInfoAsync(
+        CancellationToken cancel = default);
+
+    /// <summary>
+    /// Seeds the database from the configured seed sources, creating it when
+    /// missing. A database whose seeding did not complete is cleared and
+    /// reseeded. A ready database (including one created by a previous
+    /// version) is cleared and reseeded only when <paramref name="replace"/>
+    /// is true: this removes all its data, including any edits.
+    /// </summary>
+    /// <param name="replace">True to replace the data of a ready database.
+    /// </param>
+    /// <param name="cancel">The cancellation token.</param>
+    /// <returns>The count of nodes seeded.</returns>
+    /// <exception cref="System.InvalidOperationException">ready database
+    /// and <paramref name="replace"/> is false.</exception>
+    public Task<int> SeedAsync(bool replace = false,
+        CancellationToken cancel = default);
 
     /// <summary>
     /// Gets the tree with the specified ID.

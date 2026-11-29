@@ -6,6 +6,17 @@
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- ============================================
+-- TABLE: meta
+-- Seeding metadata: seed_completed is written as the last seeding step,
+-- so that an interrupted seeding is detected.
+-- ============================================
+
+CREATE TABLE meta (
+    name        VARCHAR(100) PRIMARY KEY,
+    value       VARCHAR(1000) NOT NULL
+);
+
+-- ============================================
 -- TABLE: tree
 -- ============================================
 

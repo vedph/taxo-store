@@ -157,25 +157,15 @@ public static partial class Program
     private static void ConfigureTaxoStoreServices(IServiceCollection services,
         ConfigurationManager config)
     {
-        services.AddTaxoStoreServices(options =>
+        if (string.IsNullOrEmpty(config.GetConnectionString("TaxoStore")))
         {
-            // get connection string
-            string? connectionString = config.GetConnectionString("TaxoStore");
-            if (string.IsNullOrEmpty(connectionString))
-            {
-                throw new InvalidOperationException(
-                    "Connection string 'TaxoStore' not found.");
-            }
-            options.ConnectionString = connectionString;
+            throw new InvalidOperationException(
+                "Connection string 'TaxoStore' not found.");
+        }
 
-            // read auto-initialization flag
-            options.EnableAutoInitialization =
-                config.GetValue("TaxoStore:EnableAutoInitialization", true);
-
-            // read initialization delay (useful for Docker/PostgreSQL startup)
-            options.InitializationDelaySeconds =
-                config.GetValue("TaxoStore:InitializationDelaySeconds", 0);
-        });
+        // TaxoStore services (section TaxoStore, ConnectionStrings:TaxoStore):
+        // store, controllers, status, health check, and background seeding
+        services.AddTaxoStoreServices(config);
     }
     #endregion
 
@@ -248,6 +238,7 @@ public static partial class Program
 
         app.UseAuthorization();
         app.MapControllers();
+        app.MapHealthChecks("/health");
         app.Run();
     }
 }

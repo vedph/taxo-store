@@ -1,4 +1,5 @@
 ﻿using Fusi.Tools.Data;
+using Fusi.Api.DataServices.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Threading.Tasks;
@@ -14,6 +15,7 @@ namespace TaxoStore.Api.Controllers;
 [Authorize]
 [ApiController]
 [TaxoStoreExceptionFilter]
+[RequireDataReady<TaxoStoreStatus>]
 [Route("api/taxostore/trees")]
 public sealed class TaxoTreeController(ITaxoStore store) : ControllerBase
 {

@@ -58,6 +58,17 @@ public sealed class ImportStoreSettings : CommandSettings
     public string? FeaturesPath { get; set; }
 
     /// <summary>
+    /// True to replace the data of a ready database. This removes all its
+    /// data, including any edits.
+    /// </summary>
+    [CommandOption("--force")]
+    [Description("Replace the data of an existing database (all its data, " +
+        "including any edits, are removed). Without this option, an " +
+        "existing database is left untouched.")]
+    [DefaultValue(false)]
+    public bool Force { get; set; }
+
+    /// <summary>
     /// Validates the settings.
     /// </summary>
     public override ValidationResult Validate()

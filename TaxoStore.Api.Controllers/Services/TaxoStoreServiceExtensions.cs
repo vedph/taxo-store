@@ -1,8 +1,11 @@
-﻿using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
+﻿using Fusi.Api.DataServices;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using System;
 using System.IO;
+using System.Linq;
 using TaxoStore.Core;
 using TaxoStore.PgSql;
 
@@ -12,141 +15,126 @@ namespace TaxoStore.Api.Controllers.Services;
 /// Provides extension methods for registering TaxoStore services with an
 /// IServiceCollection.
 /// </summary>
-/// <remarks>These extension methods simplify the integration of TaxoStore
-/// repositories and related services into an application's dependency injection
-/// container. Use these methods to configure and initialize TaxoStore
-/// functionality when setting up your application's services.</remarks>
 public static class TaxoStoreServiceExtensions
 {
     /// <summary>
-    /// Registers a PostgreSQL-backed implementation of the ITaxoStore service
-    /// with the specified service collection.
+    /// The name of the configuration section with TaxoStore options, and of
+    /// the TaxoStore connection string (<c>ConnectionStrings:TaxoStore</c>).
     /// </summary>
-    /// <param name="services">The service collection to which the ITaxoStore
-    /// implementation will be added.</param>
-    /// <param name="options">The options used to configure the PostgreSQL store,
-    /// including the required connection string.</param>
-    /// <exception cref="InvalidOperationException">Thrown if the ConnectionString
-    /// property of options is null or empty.</exception>
-    private static void RegisterPgSqlStore(
-        IServiceCollection services,
-        TaxoStoreServiceOptions options)
-    {
-        if (string.IsNullOrEmpty(options.ConnectionString))
-        {
-            throw new InvalidOperationException(
-                "PostgreSQL provider requires a connection string. " +
-                "Please set the ConnectionString property in " +
-                "TaxoStoreServicesOptions.");
-        }
+    public const string SECTION_NAME = "TaxoStore";
 
-        services.AddSingleton<ITaxoStore>(sp =>
-        {
-            TaxoStoreOptions storeOptions = options.ToTaxoStoreOptions();
-            ILogger<PgSqlTaxoStore> logger =
-                sp.GetRequiredService<ILogger<PgSqlTaxoStore>>();
-            return new PgSqlTaxoStore(storeOptions, logger);
-        });
+    private static string? GetDefaultSeedFile(string name)
+    {
+        string path = Path.Combine(Directory.GetCurrentDirectory(),
+            "wwwroot", "taxo", name);
+        return File.Exists(path) ? path : null;
     }
 
     /// <summary>
-    /// Adds services required for tree data storage and management to the
-    /// specified service collection.
+    /// Adds TaxoStore services to the service collection: the store
+    /// (<see cref="ITaxoStore"/>, a thread-safe PostgreSQL singleton), the
+    /// seeder (<see cref="TaxoStoreSeeder"/>), the status
+    /// (<see cref="TaxoStoreStatus"/>), the health check (<c>taxostore</c>),
+    /// the TaxoStore controllers, and, unless disabled, the background
+    /// service initializing the database on startup. A missing database is
+    /// created and seeded from the seed sources (by default, the CSV files
+    /// in <c>wwwroot/taxo</c>, if any); an existing database with data is
+    /// never reseeded. The host starts serving at once; TaxoStore endpoints
+    /// return 503 until the data are ready. Calling this method more than
+    /// once has no further effect.
     /// </summary>
-    /// <remarks>This method registers the necessary repository and, if enabled
-    /// in the options, a background initialization service for tree data.
-    /// It should be called during application startup to ensure all required
-    /// services are available for dependency injection.</remarks>
     /// <param name="services">The service collection to which the tree services
     /// will be added.</param>
     /// <param name="configure">An optional delegate to configure the tree store
     /// service options before registration.</param>
     /// <returns>The same instance of <see cref="IServiceCollection"/> that was
     /// provided, to support method chaining.</returns>
+    /// <exception cref="ArgumentNullException">services</exception>
+    /// <exception cref="InvalidOperationException">invalid options</exception>
     public static IServiceCollection AddTaxoStoreServices(
         this IServiceCollection services,
         Action<TaxoStoreServiceOptions>? configure = null)
     {
+        ArgumentNullException.ThrowIfNull(services);
+
         // configure options
         TaxoStoreServiceOptions options = new();
         configure?.Invoke(options);
+        options.Validate();
 
-        // apply default connection string if not provided
-        if (string.IsNullOrEmpty(options.ConnectionString))
+        // idempotent
+        if (services.Any(d => d.ServiceType == typeof(TaxoStoreStatus)))
+            return services;
+
+        // apply defaults where not provided
+        if (string.IsNullOrWhiteSpace(options.ConnectionString))
         {
             options.ConnectionString =
-                "Server=localhost;Database=taxo;User Id=postgres;" +
-                "Password=postgres;Include Error Detail=True";
+                TaxoStoreServiceOptions.DEFAULT_CONNECTION_STRING;
         }
+        if (string.IsNullOrEmpty(options.SeedTreeSource))
+            options.SeedTreeSource = GetDefaultSeedFile("trees.csv");
+        if (string.IsNullOrEmpty(options.SeedNodeSource))
+            options.SeedNodeSource = GetDefaultSeedFile("nodes.csv");
+        if (string.IsNullOrEmpty(options.SeedMappingSource))
+            options.SeedMappingSource = GetDefaultSeedFile("mappings.csv");
+        if (string.IsNullOrEmpty(options.SeedFeatureSource))
+            options.SeedFeatureSource = GetDefaultSeedFile("features.csv");
 
-        // apply default seed sources if not provided
-        if (string.IsNullOrEmpty(options.SeedTreeSource) ||
-            string.IsNullOrEmpty(options.SeedNodeSource) ||
-            string.IsNullOrEmpty(options.SeedMappingSource) ||
-            string.IsNullOrEmpty(options.SeedFeatureSource))
-        {
-            // determine the seed folder directory
-            string seedDir = Path.Combine(
-                Directory.GetCurrentDirectory(),
-                "wwwroot",
-                "taxo");
+        TaxoStoreOptions storeOptions = options.ToTaxoStoreOptions();
+        services.TryAddSingleton(options);
 
-            // set default tree source if not provided but available
-            if (string.IsNullOrEmpty(options.SeedTreeSource))
-            {
-                string treesPath = Path.Combine(seedDir, "trees.csv");
-                if (File.Exists(treesPath))
-                    options.SeedTreeSource = treesPath;
-            }
+        // store
+        services.TryAddSingleton<ITaxoStore>(sp =>
+            new PgSqlTaxoStore(storeOptions,
+                sp.GetRequiredService<ILogger<PgSqlTaxoStore>>()));
 
-            // set default node source if not provided but available
-            if (string.IsNullOrEmpty(options.SeedNodeSource))
-            {
-                string nodesPath = Path.Combine(seedDir, "nodes.csv");
-                if (File.Exists(nodesPath))
-                    options.SeedNodeSource = nodesPath;
-            }
+        // seeder, status, health check, initialization
+        services.AddDataService<TaxoStoreStatus, TaxoStoreSeeder>(options,
+            sp => new TaxoStoreSeeder(sp.GetRequiredService<ITaxoStore>(),
+                storeOptions,
+                sp.GetRequiredService<ILoggerFactory>()
+                  .CreateLogger<TaxoStoreSeeder>()));
 
-            // set default mapping source if not provided but available
-            if (string.IsNullOrEmpty(options.SeedMappingSource))
-            {
-                string mappingsPath = Path.Combine(seedDir, "mappings.csv");
-                if (File.Exists(mappingsPath))
-                    options.SeedMappingSource = mappingsPath;
-            }
-
-            // set default feature source if not provided but available
-            if (string.IsNullOrEmpty(options.SeedFeatureSource))
-            {
-                string featuresPath = Path.Combine(seedDir, "features.csv");
-                if (File.Exists(featuresPath))
-                    options.SeedFeatureSource = featuresPath;
-            }
-        }
-
-        // register the repository
-        RegisterPgSqlStore(services, options);
-
-        // register auto-initialization service if enabled
-        if (options.EnableAutoInitialization)
-        {
-            services.AddHostedService(sp =>
-            {
-                ILogger<TaxoStoreInitializationService> logger =
-                    sp.GetRequiredService<ILogger<TaxoStoreInitializationService>>();
-
-                IHostApplicationLifetime lifetime =
-                    sp.GetRequiredService<IHostApplicationLifetime>();
-
-                return new TaxoStoreInitializationService(
-                    sp,
-                    logger,
-                    lifetime,
-                    options.ConnectionString!,
-                    options.InitializationDelaySeconds);
-            });
-        }
+        // controllers from this assembly
+        services.AddControllers()
+            .AddApplicationPart(typeof(TaxoTreeController).Assembly);
 
         return services;
+    }
+
+    /// <summary>
+    /// Adds TaxoStore services to the service collection, reading options
+    /// from the <c>TaxoStore</c> configuration section, and the connection
+    /// string from <c>ConnectionStrings:TaxoStore</c> when the section has no
+    /// <c>ConnectionString</c>. See <see cref="AddTaxoStoreServices(
+    /// IServiceCollection, Action{TaxoStoreServiceOptions})"/>.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="configuration">The configuration root.</param>
+    /// <param name="configure">Optional action to further configure options
+    /// after binding them.</param>
+    /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentNullException">services or configuration
+    /// </exception>
+    public static IServiceCollection AddTaxoStoreServices(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        Action<TaxoStoreServiceOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        return services.AddTaxoStoreServices(options =>
+        {
+            configuration.GetSection(SECTION_NAME).Bind(options);
+            if (string.IsNullOrWhiteSpace(options.ConnectionString))
+            {
+                string? cs = configuration.GetConnectionString(SECTION_NAME);
+                options.ConnectionString =
+                    string.IsNullOrWhiteSpace(cs) ? null : cs;
+            }
+            configure?.Invoke(options);
+        });
     }
 }

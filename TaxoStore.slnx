@@ -3,6 +3,7 @@
     <File Path="buildnpub.ps1" />
     <File Path="CHANGELOG.md" />
     <File Path="db.png" />
+    <File Path="DEVELOPER.md" />
     <File Path="Directory.Build.props" />
     <File Path="Directory.Packages.props" />
     <File Path="global.json" />
@@ -16,6 +17,7 @@
   <Project Path="TaxoStore.Api.Controllers.Test/TaxoStore.Api.Controllers.Test.csproj" />
   <Project Path="TaxoStore.Api.Controllers/TaxoStore.Api.Controllers.csproj" Id="2f821e30-2e08-43b8-87e8-dbc2f9902a75" />
   <Project Path="TaxoStore.Api/TaxoStore.Api.csproj" Id="5521e3d5-c196-4bcc-8219-f74b4bd1affa" />
+  <Project Path="TaxoStore.Cli.Core.Test/TaxoStore.Cli.Core.Test.csproj" />
   <Project Path="TaxoStore.Cli.Core/TaxoStore.Cli.Core.csproj" Id="2ec489db-dbdc-49db-9fd9-01c055fe03ed" />
   <Project Path="TaxoStore.Core/TaxoStore.Core.csproj" />
   <Project Path="TaxoStore.PgSql.Test/TaxoStore.PgSql.Test.csproj" />

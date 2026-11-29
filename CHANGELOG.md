@@ -1,5 +1,26 @@
 # History
 
+## 3.1.0
+
+- 2026-11-29: aligned to the shared data service architecture (`Fusi.Api.DataServices`):
+  - ⚠️ breaking changes (for code using these types directly; consumers using `AddTaxoStoreServices` and the API need no changes):
+    - `ITaxoStore` has the new `GetInfoAsync` (read-only database state, counts and metadata) and `SeedAsync` (seed a missing or incomplete database, or replace the data of a ready one when explicitly requested) methods.
+    - `TaxoStoreInitializationService` was removed, replaced by the shared background initialization service registered by `AddTaxoStoreServices`.
+    - `TaxoStoreServiceOptions` derives from `DataInitializationOptions`: `EnableAutoInitialization` and `InitializationDelaySeconds` are unchanged, and `InitializationRetryCount` (10), `InitializationRetryDelaySeconds` (3) and `StopOnInitializationFailure` (true) are new.
+    - TaxoStore endpoints return 503 (problem details, with `Retry-After` while initializing or seeding) until the data are ready. Before, requests waited for the whole initialization.
+  - **robust seeding, never overwriting data**: seeding writes `seed_started` into a new `meta` table and `seed_completed` as its last step. A database whose seeding did not complete is cleared and reseeded (its data come only from the failed seeding); before, it was left partially seeded forever. A ready database, including one created by previous versions (`Legacy` state, as it has no metadata) and an empty one, is never reseeded. A database which exists with other tables but no TaxoStore tables (e.g. a wrong connection string) is never changed, and initialization fails with an explicit message; when it has no tables at all, the schema is created in it.
+  - **startup**: transient database errors (e.g. PostgreSQL container still starting) are retried. A failure stops the host only if `StopOnInitializationFailure` is true. Every step is logged with the `TaxoStore:` prefix, without passwords.
+  - `AddTaxoStoreServices(IConfiguration)` binds the `TaxoStore` section and `ConnectionStrings:TaxoStore`. `AddTaxoStoreServices` validates options, registers the controllers (so `AddApplicationPart` is no longer required), the `TaxoStoreStatus` status and the `taxostore` health check, and is idempotent.
+  - new `GET api/taxostore/status` endpoint (anonymous).
+  - new `TaxoStoreSeeder`, shared by the API and the CLI.
+  - CLI: `import-store` (alias `import`) uses the seeder: as before, a ready database is left untouched; an interrupted seeding is now repeated; the new `--force` option replaces the data of a ready database. New `info` command (database state, counts and metadata).
+  - `TaxoStore.Api`: `/health` endpoint.
+  - the schema upgrade adds the `meta` table to existing databases.
+  - the version is set only in `Directory.Build.props` (`TaxoStoreVersion`), also for internal packages in `Directory.Packages.props`.
+  - new `DEVELOPER.md`, with the integration guide, seeding, CLI and API reference (moved from `README.md`).
+  - new tests for seeding states and data protection, the seeder, services registration and configuration binding, the HTTP host, and the CLI (`TaxoStore.Cli.Core.Test`).
+  - updated packages: CsvHelper 34.1.0, coverlet.collector 10.1.1.
+
 ## 3.0.0
 
 - 2026-11-14: ⚠️ upgraded to .NET 11.

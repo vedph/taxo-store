@@ -36,6 +36,7 @@
 	</PropertyGroup>
 	
 	<ItemGroup>
+		<PackageReference Include="Fusi.Api.DataServices" />
 		<PackageReference Include="Fusi.DbManager.PgSql" />
 		<PackageReference Include="Npgsql" />
 	</ItemGroup>

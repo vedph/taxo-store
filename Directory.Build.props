@@ -1,5 +1,10 @@
 <Project>
   <PropertyGroup>
-    <Version>3.0.0</Version>
+    <!-- the version of all the projects and of the TaxoStore packages they
+    reference in Release (see Directory.Packages.props): bump it only here -->
+    <TaxoStoreVersion>3.1.0</TaxoStoreVersion>
+    <Version>$(TaxoStoreVersion)</Version>
+    <FileVersion>$(TaxoStoreVersion)</FileVersion>
+    <AssemblyVersion>$(TaxoStoreVersion)</AssemblyVersion>
   </PropertyGroup>
 </Project>

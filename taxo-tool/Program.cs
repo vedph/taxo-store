@@ -95,7 +95,10 @@ public static class Program
             app.Configure(config =>
             {
                 config.AddCommand<ImportStoreCommand>("import-store")
-                      .WithDescription("Import store data from the specified CSV sources.");
+                      .WithAlias("import")
+                      .WithDescription("Import (seed) store data from the specified CSV sources.");
+                config.AddCommand<InfoStoreCommand>("info")
+                      .WithDescription("Show the state of a store database.");
             });
 
             int result = await app.RunAsync(args);
