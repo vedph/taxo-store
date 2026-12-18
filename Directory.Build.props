@@ -2,7 +2,7 @@
   <PropertyGroup>
     <!-- the version of all the projects and of the TaxoStore packages they
     reference in Release (see Directory.Packages.props): bump it only here -->
-    <TaxoStoreVersion>3.1.0</TaxoStoreVersion>
+    <TaxoStoreVersion>3.1.1</TaxoStoreVersion>
     <Version>$(TaxoStoreVersion)</Version>
     <FileVersion>$(TaxoStoreVersion)</FileVersion>
     <AssemblyVersion>$(TaxoStoreVersion)</AssemblyVersion>

@@ -1,5 +1,11 @@
 # History
 
+## 3.1.1
+
+- 2026-12-18:
+  - updated packages.
+  - NuGet trusted publish platform.
+
 ## 3.1.0
 
 - 2026-11-29: aligned to the shared data service architecture (`Fusi.Api.DataServices`):

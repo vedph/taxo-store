@@ -1,0 +1,10 @@
+# Projects to publish, one path per line, relative to the repository root.
+# List dependencies first: each project comes after those it depends on.
+# Only the projects listed here are ever packed. Lines with # are comments.
+
+Cadmus.TaxoStore.Parts/Cadmus.TaxoStore.Parts.csproj
+Cadmus.Seed.TaxoStore.Parts/Cadmus.Seed.TaxoStore.Parts.csproj
+TaxoStore.Core/TaxoStore.Core.csproj
+TaxoStore.PgSql/TaxoStore.PgSql.csproj
+TaxoStore.Cli.Core/TaxoStore.Cli.Core.csproj
+TaxoStore.Api.Controllers/TaxoStore.Api.Controllers.csproj

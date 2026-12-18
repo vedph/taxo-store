@@ -11,8 +11,8 @@
     <PackageVersion Include="TaxoStore.Core" Version="$(TaxoStoreVersion)" />
     <PackageVersion Include="TaxoStore.PgSql" Version="$(TaxoStoreVersion)" />
     <!-- External dependencies for all packages -->
-    <PackageVersion Include="Cadmus.Core" Version="18.1.0" />
-    <PackageVersion Include="Cadmus.Seed" Version="18.1.0" />
+    <PackageVersion Include="Cadmus.Core" Version="18.2.0" />
+    <PackageVersion Include="Cadmus.Seed" Version="18.2.0" />
     <PackageVersion Include="coverlet.collector" Version="10.1.1" />
     <PackageVersion Include="CsvHelper" Version="34.1.0" />
     <PackageVersion Include="Fusi.Cli.Config" Version="2.0.0" />
@@ -20,25 +20,25 @@
     <PackageVersion Include="Fusi.Microsoft.Extensions.Configuration.InMemoryJson" Version="6.0.0" />
     <PackageVersion Include="Fusi.Text" Version="8.0.2" />
     <PackageVersion Include="Fusi.Tools" Version="10.0.0" />
-    <PackageVersion Include="Fusi.Api.Auth.Controllers" Version="8.0.0" />
-    <PackageVersion Include="Fusi.Api.Auth.Models" Version="8.0.0" />
+    <PackageVersion Include="Fusi.Api.Auth.Controllers" Version="8.0.1" />
+    <PackageVersion Include="Fusi.Api.Auth.Models" Version="8.0.1" />
     <PackageVersion Include="Fusi.DbManager.PgSql" Version="7.0.0" />
     <PackageVersion Include="MessagingApi" Version="7.1.0" />
-    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
-    <PackageVersion Include="Fusi.Api.DataServices" Version="0.1.0" />
-    <PackageVersion Include="Fusi.Api.DataServices.Mvc" Version="0.1.0" />
-    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.100" />
+    <PackageVersion Include="Fusi.Api.DataServices" Version="0.2.0" />
+    <PackageVersion Include="Fusi.Api.DataServices.Mvc" Version="0.2.0" />
+    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.101" />
     <PackageVersion Include="Npgsql" Version="11.0.0" />
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
     <PackageVersion Include="Polly" Version="8.9.1" />
-    <PackageVersion Include="Scalar.AspNetCore" Version="3.3.0" />
-    <PackageVersion Include="Serilog" Version="4.4.1" />
-    <PackageVersion Include="Serilog.Extensions.Hosting" Version="11.0.0" />
-    <PackageVersion Include="Serilog.Sinks.Console" Version="6.1.1" />
-    <PackageVersion Include="Serilog.Sinks.File" Version="7.0.0" />
+    <PackageVersion Include="Scalar.AspNetCore" Version="3.5.2" />
+    <PackageVersion Include="Serilog" Version="4.4.2" />
+    <PackageVersion Include="Serilog.Extensions.Hosting" Version="11.0.1" />
+    <PackageVersion Include="Serilog.Sinks.Console" Version="6.1.2" />
+    <PackageVersion Include="Serilog.Sinks.File" Version="8.0.0" />
     <PackageVersion Include="Spectre.Console" Version="0.57.2" />
     <PackageVersion Include="Spectre.Console.Cli" Version="0.57.2" />
-    <PackageVersion Include="xunit.v3" Version="4.0.3" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
   </ItemGroup>
 </Project>
